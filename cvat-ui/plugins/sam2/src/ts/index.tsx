@@ -2,7 +2,6 @@
 //
 // SPDX-License-Identifier: MIT
 
-import { Tensor } from 'onnxruntime-web';
 import { LRUCache } from 'lru-cache';
 import { CVATCore, MLModel, Job } from 'cvat-core-wrapper';
 import { PluginEntryPoint, APIWrapperEnterOptions, ComponentBuilder } from 'components/plugins-entrypoint';
@@ -46,10 +45,10 @@ interface SAM2Plugin {
         jobs: Record<number, Job>;
         modelID: string;
         modelURL: string;
-        embeddings: LRUCache<string, Tensor>;
-        features0: LRUCache<string, Tensor>;
-        features1: LRUCache<string, Tensor>;
-        lowResMasks: LRUCache<string, Tensor>;
+        embeddings: LRUCache<string, Float32Array>;
+        features0: LRUCache<string, Float32Array>;
+        features1: LRUCache<string, Float32Array>;
+        lowResMasks: LRUCache<string, Float32Array>;
         lastClicks: ClickType[];
     };
     callbacks: {
@@ -63,7 +62,7 @@ interface ClickType {
     y: number;
 }
 
-function getModelScale(w, h) {
+function getModelScale(w: number, h: number) {
     const targetSize = 1024;
     const scaleX = targetSize / w;
     const scaleY = targetSize / h;
@@ -72,20 +71,16 @@ function getModelScale(w, h) {
 
 function modelData(
     {
-        clicks, imageEmbedTensor, highResFeats0Tensor, highResFeats1Tensor, modelScale, maskInput,
+        clicks, imageEmbed, highResFeats0, highResFeats1, modelScale, maskInput,
     }: {
         clicks: ClickType[];
-        imageEmbedTensor: Tensor;
-        highResFeats0Tensor: Tensor;
-        highResFeats1Tensor: Tensor;
+        imageEmbed: Float32Array;
+        highResFeats0: Float32Array;
+        highResFeats1: Float32Array;
         modelScale: { width: number; height: number; scaleX: number; scaleY: number };
-        maskInput: Tensor | null;
+        maskInput: Float32Array | null;
     },
 ): DecodeBody {
-    const imageEmbed = imageEmbedTensor;
-    const highResFeats0 = highResFeats0Tensor;
-    const highResFeats1 = highResFeats1Tensor;
-
     const n = clicks.length;
     const pointCoords = new Float32Array(2 * n);
     const pointLabels = new Float32Array(n);
@@ -97,24 +92,15 @@ function modelData(
         pointLabels[i] = clicks[i].clickType;
     }
 
-    // Create the tensor
-    const pointCoordsTensor = new Tensor('float32', pointCoords, [1, n, 2]);
-    const pointLabelsTensor = new Tensor('float32', pointLabels, [1, n]);
-    const imageSizeTensor = new Tensor('int32', [modelScale.height, modelScale.width]);
-
-    const prevMask = maskInput ||
-        new Tensor('float32', new Float32Array(256 * 256), [1, 1, 256, 256]);
-    const hasMaskInput = new Tensor('float32', [maskInput ? 1 : 0]);
-
     return {
-        image_embed: imageEmbed,
-        high_res_feats_0: highResFeats0,
-        high_res_feats_1: highResFeats1,
-        point_coords: pointCoordsTensor,
-        point_labels: pointLabelsTensor,
-        orig_im_size: imageSizeTensor,
-        mask_input: prevMask,
-        has_mask_input: hasMaskInput,
+        imageEmbed,
+        highResFeats0,
+        highResFeats1,
+        pointCoords,
+        pointLabels,
+        width: modelScale.width,
+        height: modelScale.height,
+        maskInput,
     };
 }
 
@@ -253,9 +239,9 @@ const sam2Plugin: SAM2Plugin = {
                                     const float32ArrFeat0 = new Float32Array(uint8ArrayFeat0.buffer);
                                     const float32ArrFeat1 = new Float32Array(uint8ArrayFeat1.buffer);
 
-                                    plugin.data.embeddings.set(key, new Tensor('float32', float32ArrImageEmbed, [1, 256, 64, 64]));
-                                    plugin.data.features0.set(key, new Tensor('float32', float32ArrFeat0, [1, 32, 256, 256]));
-                                    plugin.data.features1.set(key, new Tensor('float32', float32ArrFeat1, [1, 64, 128, 128]));
+                                    plugin.data.embeddings.set(key, float32ArrImageEmbed);
+                                    plugin.data.features0.set(key, float32ArrFeat0);
+                                    plugin.data.features1.set(key, float32ArrFeat1);
                                 }
 
                                 const modelScale = getModelScale(imWidth, imHeight);
@@ -278,9 +264,9 @@ const sam2Plugin: SAM2Plugin = {
                                     .stringify(clicks.slice(0, -1)) === JSON.stringify(plugin.data.lastClicks);
                                 const feeds = modelData({
                                     clicks,
-                                    imageEmbedTensor: plugin.data.embeddings.get(key) as Tensor,
-                                    highResFeats0Tensor: plugin.data.features0.get(key) as Tensor,
-                                    highResFeats1Tensor: plugin.data.features1.get(key) as Tensor,
+                                    imageEmbed: plugin.data.embeddings.get(key)!,
+                                    highResFeats0: plugin.data.features0.get(key)!,
+                                    highResFeats1: plugin.data.features1.get(key)!,
                                     modelScale,
                                     maskInput: isLowResMaskSuitable ? plugin.data.lowResMasks.get(key) || null : null,
                                 });
