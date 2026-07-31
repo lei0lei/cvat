@@ -3,7 +3,14 @@
 // SPDX-License-Identifier: MIT
 
 import { LRUCache } from 'lru-cache';
-import { CVATCore, MLModel, Job } from 'cvat-core-wrapper';
+import {
+    type CVATCore,
+    type MLModel,
+    type Job,
+    type InteractorResults,
+    Source,
+    ShapeType,
+} from 'cvat-core-wrapper';
 import { PluginEntryPoint, APIWrapperEnterOptions, ComponentBuilder } from 'components/plugins-entrypoint';
 import { InitBody, DecodeBody, WorkerAction } from './inference.worker';
 
@@ -52,7 +59,7 @@ interface SAM2Plugin {
         lastClicks: ClickType[];
     };
     callbacks: {
-        onStatusChange: ((status: string) => void) | null;
+        mask2Rle: ((points: Uint8ClampedArray) => number[]) | null;
     };
 }
 
@@ -186,11 +193,7 @@ const sam2Plugin: SAM2Plugin = {
                     }: {
                         frame: number, pos_points: number[][], neg_points: number[][], obj_bbox: number[][],
                     },
-                ): Promise<
-                    {
-                        mask: number[][];
-                        bounds: [number, number, number, number];
-                    }> {
+                ): Promise<InteractorResults | unknown> {
                     return new Promise((resolve, reject) => {
                         if (model.id !== plugin.data.modelID) {
                             resolve(result);
@@ -271,25 +274,6 @@ const sam2Plugin: SAM2Plugin = {
                                     maskInput: isLowResMaskSuitable ? plugin.data.lowResMasks.get(key) || null : null,
                                 });
 
-                                function toMatImage(input: number[], width: number, height: number): number[][] {
-                                    const image = Array(height).fill(0);
-                                    for (let i = 0; i < image.length; i++) {
-                                        image[i] = Array(width).fill(0);
-                                    }
-
-                                    for (let i = 0; i < input.length; i++) {
-                                        const row = Math.floor(i / width);
-                                        const col = i % width;
-                                        image[row][col] = input[i] > 0 ? 255 : 0;
-                                    }
-
-                                    return image;
-                                }
-
-                                function onnxToImage(input: any, width: number, height: number): number[][] {
-                                    return toMatImage(input, width, height);
-                                }
-
                                 plugin.data.worker.postMessage({
                                     action: WorkerAction.DECODE,
                                     payload: feeds,
@@ -306,14 +290,32 @@ const sam2Plugin: SAM2Plugin = {
                                         const {
                                             masks, lowResMasks, xtl, ytl, xbr, ybr,
                                         } = e.data.payload;
-                                        const imageData = onnxToImage(masks.data, masks.dims[3], masks.dims[2]);
                                         plugin.data.lowResMasks.set(key, lowResMasks);
                                         plugin.data.lastClicks = clicks;
 
+                                        const binaryMask = new Uint8ClampedArray(masks.data.length);
+                                        for (let i = 0; i < masks.data.length; i++) {
+                                            binaryMask[i] = masks.data[i] > 0 ? 255 : 0;
+                                        }
+
+                                        let rle = plugin.callbacks.mask2Rle!(binaryMask);
+                                        if (rle.length < 2) {
+                                            rle = [0, 0, 0, 0, 0];
+                                        } else {
+                                            rle.push(xtl, ytl, xbr, ybr);
+                                        }
+
                                         resolve({
-                                            mask: imageData,
-                                            bounds: [xtl, ytl, xbr, ybr],
-                                        });
+                                            shapes: [{
+                                                points: rle,
+                                                group: 0,
+                                                source: Source.SEMI_AUTO,
+                                                occluded: false,
+                                                rotation: 0,
+                                                type: ShapeType.MASK,
+                                                attributes: [],
+                                            }],
+                                        } as InteractorResults);
                                     } else {
                                         reject(new Error(`Decoder error. ${e.data.error}`));
                                     }
@@ -362,12 +364,13 @@ const sam2Plugin: SAM2Plugin = {
         lastClicks: [],
     },
     callbacks: {
-        onStatusChange: null,
+        mask2Rle: null,
     },
 };
 
 const builder: ComponentBuilder = ({ core }) => {
     sam2Plugin.data.core = core;
+    sam2Plugin.callbacks.mask2Rle = core.utils.mask2Rle;
     core.plugins.register(sam2Plugin);
 
     return {
